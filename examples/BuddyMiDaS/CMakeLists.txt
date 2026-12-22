@@ -79,10 +79,16 @@ midas_objects(host -mcpu=native)
 add_executable(buddy-midas-run buddy-midas-main.cpp midas-config.h forward.host.o subgraph0.host.o)
 target_include_directories(buddy-midas-run PRIVATE "${out}")
 
-add_test(NAME example.buddy-midas-run
-  COMMAND ${python} "${src}/verify.py" --model-dir "${BUDDY_MIDAS_DIR}"
-          --artifacts "${out}" --runner $<TARGET_FILE:buddy-midas-run>)
-set_tests_properties(example.buddy-midas-run PROPERTIES LABELS "example" TIMEOUT 300)
+function(midas_test name)
+  add_test(NAME example.buddy-midas-${name}
+    COMMAND ${python} "${src}/verify.py" --model-dir "${BUDDY_MIDAS_DIR}"
+            --artifacts "${out}" --runner $<TARGET_FILE:buddy-midas-run> ${ARGN})
+  set_tests_properties(example.buddy-midas-${name} PROPERTIES LABELS "example" TIMEOUT 300)
+endfunction()
+
+midas_test(run)
+midas_test(landscape --image "${src}/../BuddyMobileNetV3/images/dog.png")
+midas_test(portrait --image "${src}/../images/gil_sample.png")
 
 if(BUDDY_MIDAS_RISCV_CXX)
   include("${BUDDY_SOURCE_DIR}/tools/buddy-codegen/cmake/buddy_rvv_vlen.cmake")

@@ -49,14 +49,44 @@ OUT="$BUILD/$EXAMPLE"
 cmake -S . -B "$BUILD" -DBUDDY_MIDAS_EXAMPLES=ON \
   -DBUDDY_MIDAS_DIR="$MODEL" -DBUDDY_MIDAS_PYTHON="$(command -v python)"
 cmake --build "$BUILD" --target buddy-midas-run
-ctest --test-dir "$BUILD" -R '^example\.buddy-midas-run$' -V
+ctest --test-dir "$BUILD" -R '^example\.buddy-midas-' -V
 ```
 
-The test checks parameter offsets and hashes, runs a fixed ramp through
+The network test checks parameter offsets and hashes, runs a fixed ramp through
 the executable and the original PyTorch model, compares all nine results
 and checks rejection of truncated inputs and weights. The standalone lit
 test `tests/Python/test_midas.py` exercises the projections, evaluation
 BatchNorm and both bilinear coordinate conventions without model files.
+
+## Run on an image
+
+The image tests cover a landscape RGB image and a portrait grayscale
+image from this repository. To run the same pipeline on a file of your
+choice, use the paths set above and a separate output directory per image.
+
+```sh
+IMAGE=examples/BuddyMobileNetV3/images/dog.png
+python "$EXAMPLE/run_midas.py" "$IMAGE" --runner "$BUILD/bin/buddy-midas-run" \
+  --artifacts "$OUT" --output-dir "$OUT/dog" --features
+python "$EXAMPLE/verify.py" --model-dir "$MODEL" --artifacts "$OUT" \
+  --image "$IMAGE" --outputs "$OUT/dog"
+```
+
+Read `restored.npy` with `np.load(path, allow_pickle=False)`. It contains
+one FP32 value per pixel in the original height and width. The script
+also keeps the normalized `input.bin` and the network's 256 × 256
+`inverse_depth.bin`. Omit `--features` for normal inference. Verification
+requires all eight intermediate tensors and checks the normalized input
+against the official square transform with `atol=1e-5` and `rtol=1e-4`.
+It compares the network and restored depth using the tolerance below.
+
+The script decodes the image with OpenCV and converts it to RGB. The
+square resize uses the OpenCV cubic weights on double-precision pixels
+before ImageNet normalization. The final resize follows PyTorch bicubic
+interpolation with `align_corners=False`. Both use half-pixel coordinates
+and clamped sample indices. Computing the weights explicitly keeps the
+rounding consistent across CPU targets. Cubic interpolation can produce
+small negative values at sharp edges. The saved array preserves them.
 
 ## Tensor interface
 
@@ -117,6 +147,23 @@ On the SpacemiT K3, select the A100 cores before starting the program
 as described in [the K3 guide](../../docs/K3DeepSeekR1.md). Copy the
 results directory back and run the same host verifier. The standalone
 executable requires neither PyTorch nor an MLIR runtime on the target.
+
+For image inference, also copy `run_midas.py`, `manifest.json` and the
+original image. The target needs Python 3.11 or later, NumPy and the
+OpenCV Python bindings. Run the following command in the directory
+containing the transferred files.
+
+```sh
+python3 run_midas.py dog.png --runner ./buddy-midas-run-rv64 \
+  --artifacts . --output-dir dog --features
+```
+
+The script verifies the packed weights before launching the runner.
+Copy the `dog` directory back and use the same host verification command
+with `--outputs dog`. The reported `pipeline_ms` covers reading the image,
+preprocessing, checking and loading weights, the runner process, tensor
+I/O, depth restoration and writing the result. Use the standalone runner
+with `--repeat` to measure warmed network calls separately.
 
 ## Compilation and numerics
 

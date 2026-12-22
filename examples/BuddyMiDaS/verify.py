@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import cv2
 import numpy as np
 import torch
 from midas_model import (
@@ -79,6 +80,22 @@ def compare(name, actual, expected, atol=1e-4, rtol=1e-3):
     )
 
 
+def check_input(directory, normalized):
+    path = directory / "input.bin"
+    if path.stat().st_size != normalized.nbytes:
+        raise ValueError("Unexpected normalized image length")
+    actual = np.fromfile(path, dtype="<f4").reshape(INPUT_SHAPE)
+    compare("input", actual, normalized, atol=1e-5, rtol=1e-4)
+
+
+def check_restored(directory, depth, shape):
+    expected = torch.nn.functional.interpolate(
+        depth[:, None], size=shape, mode="bicubic", align_corners=False
+    )[0, 0]
+    restored = np.load(directory / "restored.npy", allow_pickle=False)
+    compare("restored", restored, expected.numpy())
+
+
 def check_network(directory, manifest, references):
     outputs = manifest["outputs"]
     if tuple(item["name"] for item in outputs) != OUTPUTS:
@@ -121,7 +138,11 @@ def main():
     )
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument(
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument(
+        "--image", type=Path, help="Check preprocessing and depth restoration"
+    )
+    inputs.add_argument(
         "--input",
         type=Path,
         help="Normalized FP32 NCHW .npy file (default: ramp)",
@@ -141,7 +162,15 @@ def main():
         "dtype": "<f4",
     }:
         raise ValueError("Invalid input metadata")
-    if args.input:
+    model, transform = load_model(args.model_dir)
+    if args.image:
+        cv2.setNumThreads(1)
+        bgr = cv2.imread(str(args.image))
+        if bgr is None:
+            raise ValueError(f"Cannot decode {args.image}")
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) / 255.0
+        image = transform({"image": rgb})["image"][None]
+    elif args.input:
         image = np.load(args.input, allow_pickle=False)
     else:
         image = np.linspace(
@@ -150,18 +179,31 @@ def main():
     if image.shape != INPUT_SHAPE or image.dtype != np.dtype("<f4"):
         raise ValueError("Expected a 1x3x256x256 FP32 input")
 
-    model, _ = load_model(args.model_dir)
     references = MiDaSFeatures(model).eval()(torch.from_numpy(image))
     with tempfile.TemporaryDirectory() as temp:
         directory = args.outputs or Path(temp)
-        if args.runner:
+        if args.image and args.runner:
+            from run_midas import run
+
+            run(
+                args.image,
+                args.runner,
+                args.artifacts,
+                directory,
+                features=True,
+            )
+        elif args.runner:
             run_network(
                 args.runner.resolve(),
                 args.artifacts / "params.bin",
                 image,
                 directory,
             )
+        if args.image:
+            check_input(directory, image)
         check_network(directory, manifest, references)
+        if args.image:
+            check_restored(directory, references[-1], rgb.shape[:2])
 
 
 if __name__ == "__main__":
