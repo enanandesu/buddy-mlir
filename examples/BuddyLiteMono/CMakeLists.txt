@@ -78,10 +78,16 @@ lite_mono_objects(host -mcpu=native)
 add_executable(buddy-lite-mono-run buddy-lite-mono-main.cpp lite-mono-config.h forward.host.o subgraph0.host.o)
 target_include_directories(buddy-lite-mono-run PRIVATE "${out}")
 
-add_test(NAME example.buddy-lite-mono-run
-  COMMAND ${python} "${src}/verify.py" --model-dir "${BUDDY_LITE_MONO_DIR}"
-          --artifacts "${out}" --runner $<TARGET_FILE:buddy-lite-mono-run>)
-set_tests_properties(example.buddy-lite-mono-run PROPERTIES LABELS "example" TIMEOUT 300)
+function(lite_mono_test name)
+  add_test(NAME example.buddy-lite-mono-${name}
+    COMMAND ${python} "${src}/verify.py" --model-dir "${BUDDY_LITE_MONO_DIR}"
+            --artifacts "${out}" --runner $<TARGET_FILE:buddy-lite-mono-run> ${ARGN})
+  set_tests_properties(example.buddy-lite-mono-${name} PROPERTIES LABELS "example" TIMEOUT 300)
+endfunction()
+
+lite_mono_test(run)
+lite_mono_test(landscape --image "${src}/../BuddyMobileNetV3/images/dog.png")
+lite_mono_test(portrait --image "${src}/../images/gil_sample.png")
 
 if(BUDDY_LITE_MONO_RISCV_CXX)
   include("${BUDDY_SOURCE_DIR}/tools/buddy-codegen/cmake/buddy_rvv_vlen.cmake")

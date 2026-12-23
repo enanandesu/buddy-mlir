@@ -73,6 +73,45 @@ The verifier checks shapes, dtypes and finite values. It reports the mean
 and maximum absolute errors, the location of the maximum and the failure
 count. Each value must satisfy `abs(actual - ref) <= 1e-4 + 1e-3 * abs(ref)`.
 
+## Run an image
+
+The image path needs Python 3.11 or later, NumPy, Pillow, the executable,
+`params.bin` and `manifest.json`. It runs the compiled network in a child
+process. PyTorch and the original checkpoints are only used on the host
+for import and verification.
+
+```sh
+IMAGE=examples/BuddyMobileNetV3/images/dog.png
+python "$D/run_lite_mono.py" "$IMAGE" --runner build/bin/buddy-lite-mono-run \
+  --artifacts "$A" --output-dir "$A/dog"
+python "$D/verify.py" --image "$IMAGE" --model-dir "$MODEL" \
+  --artifacts "$A" --outputs "$A/dog"
+```
+
+The script decodes RGB, resizes with Pillow LANCZOS, and divides the
+pixel values by 255. It checks the packed weights against the manifest
+and writes five FP32 NCHW arrays. The original image dimensions below
+are H × W.
+
+| File | Shape | Values |
+| --- | --- | --- |
+| `input.npy` | 1 × 3 × 192 × 640 | Network input |
+| `disp0.npy` | 1 × 1 × 192 × 640 | Sigmoid disparity |
+| `scaled_disp.npy` | 1 × 1 × 192 × 640 | `0.01 + 9.99 * disp0` |
+| `depth.npy` | 1 × 1 × 192 × 640 | `1 / scaled_disp` in model units |
+| `disp_resized.npy` | 1 × 1 × H × W | Bilinear interpolation of `disp0` |
+
+Depth follows the official `disp_to_depth(disp, 0.1, 100)` convention.
+It has no metric calibration. Original-resolution disparity is restored
+directly from `disp0` using half-pixel coordinates (`align_corners=False`).
+This keeps the reciprocal at network resolution.
+
+`pipeline_ms` measures image reading through writing the arrays, including
+the checksum, tensor exchange, runner startup and weight loading.
+The verifier uses torchvision's `ToTensor`, the original decoder and
+depth conversion, and PyTorch interpolation. CTest exercises both the
+landscape image above and the portrait image `examples/images/gil_sample.png`.
+
 ## Tensor interface
 
 `manifest.json` lists the captured parameters in call order with shapes,
@@ -127,3 +166,29 @@ Check it against the same input and checkpoints.
 python "$D/verify.py" --model-dir "$MODEL" --artifacts "$A" \
   --input input.npy --outputs results
 ```
+
+For image inference, also copy `$D/run_lite_mono.py`, `$A/manifest.json`
+and the same `dog.png` to the target. With all files in one directory, run
+
+```sh
+python3 run_lite_mono.py dog.png --runner ./buddy-lite-mono-run-rv64 \
+  --artifacts . --output-dir dog
+```
+
+Bring the `dog` directory back to the host and use the image verification
+command above with `--outputs dog`.
+
+## FP32 comparison
+
+The table gives maximum absolute errors against the full PyTorch decoder
+and its postprocessing for the two CTest images. The native build used
+x86-64. The RISC-V build ran on a SpacemiT K3 with VLEN 1024. The RGB
+input tensors matched exactly and all output elements passed the
+tolerance check. FP32 rounding can vary by target.
+
+| Image | Target | disp0 | Scaled disparity | Depth | Resized disparity |
+| --- | --- | ---: | ---: | ---: | ---: |
+| dog.png | x86-64 | 5.66e-7 | 5.72e-6 | 1.79e-6 | 5.96e-7 |
+| dog.png | RV64GCV | 5.96e-7 | 6.20e-6 | 1.79e-6 | 5.96e-7 |
+| gil_sample.png | x86-64 | 7.15e-7 | 7.15e-6 | 5.96e-7 | 7.15e-7 |
+| gil_sample.png | RV64GCV | 5.36e-7 | 5.72e-6 | 4.77e-7 | 5.96e-7 |

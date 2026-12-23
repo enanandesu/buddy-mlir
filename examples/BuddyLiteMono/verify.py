@@ -105,6 +105,26 @@ def run_network(runner, params, image, directory):
             raise AssertionError("Expected a tensor length error")
 
 
+def verify_image(directory, image, disp, size):
+    # The official decoder imports layers from the same Lite-Mono checkout.
+    from layers import disp_to_depth
+
+    scaled, depth = disp_to_depth(disp, 0.1, 100)
+    resized = torch.nn.functional.interpolate(
+        disp, size=size, mode="bilinear", align_corners=False
+    )
+    actual = np.load(directory / "input.npy", allow_pickle=False)
+    np.testing.assert_array_equal(actual, image, strict=True)
+    for name, reference in (
+        ("disp0", disp),
+        ("scaled_disp", scaled),
+        ("depth", depth),
+        ("disp_resized", resized),
+    ):
+        data = np.load(directory / f"{name}.npy", allow_pickle=False)
+        compare(name, data, reference.numpy())
+
+
 @torch.no_grad()
 def main():
     parser = argparse.ArgumentParser(
@@ -112,7 +132,11 @@ def main():
     )
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument(
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument(
+        "--image", type=Path, help="Verify the complete image pipeline"
+    )
+    inputs.add_argument(
         "--input", type=Path, help="FP32 NCHW .npy file (default: ramp)"
     )
     source = parser.add_mutually_exclusive_group(required=True)
@@ -125,7 +149,17 @@ def main():
     torch.set_num_threads(1)
     model = LiteMonoTiny(args.model_dir).eval()
     verify_parameters(args.artifacts, model)
-    if args.input:
+    if args.image:
+        from PIL import Image
+        from torchvision.transforms import ToTensor
+
+        with Image.open(args.image) as original:
+            size = (original.height, original.width)
+            rgb = original.convert("RGB").resize(
+                (640, 192), Image.Resampling.LANCZOS
+            )
+            image = ToTensor()(rgb)[None].numpy()
+    elif args.input:
         image = np.load(args.input, allow_pickle=False)
     else:
         image = np.linspace(
@@ -136,6 +170,13 @@ def main():
     disp = model(torch.from_numpy(image))
     with tempfile.TemporaryDirectory() as temp:
         directory = args.outputs or Path(temp)
+        if args.image:
+            if args.runner:
+                from run_lite_mono import run
+
+                run(args.image, args.runner, args.artifacts, directory)
+            verify_image(directory, image, disp, size)
+            return
         if args.runner:
             run_network(
                 args.runner, args.artifacts / "params.bin", image, directory
