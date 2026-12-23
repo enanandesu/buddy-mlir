@@ -37,7 +37,6 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "llvm/ADT/STLExtras.h"
 
 using namespace mlir;
 
@@ -60,6 +59,9 @@ static Value getFunctionArgumentRoot(Value value) {
 
   if (auto reinterpretOp = value.getDefiningOp<memref::ReinterpretCastOp>())
     return getFunctionArgumentRoot(reinterpretOp.getSource());
+
+  if (auto view = value.getDefiningOp<memref::SubViewOp>())
+    return getFunctionArgumentRoot(view.getSource());
 
   if (auto result = dyn_cast<OpResult>(value)) {
     if (auto metadataOp =
@@ -144,12 +146,19 @@ struct EliminateMemRefCopyPattern : public OpRewritePattern<memref::CopyOp> {
     if (sourceType.getShape() != destType.getShape())
       return failure();
 
-    // A copy can be what makes a slice contiguous. Only a direct argument
-    // can rely on the input layout convention. A derived view can have a
-    // computed stride or offset even if its root is a contiguous argument.
-    if (!memref::CastOp::areCastCompatible(sourceType, destType) ||
-        (source != sourceRoot && !sourceType.getLayout().isIdentity()))
+    // Replacing an allocation must preserve its type. A copy can be what
+    // gives a view a contiguous layout and a zero offset.
+    if (!destType.getLayout().isIdentity())
       return failure();
+    auto layout = dyn_cast<StridedLayoutAttr>(sourceType.getLayout());
+    if (sourceType != destType) {
+      // Only a direct argument with a dynamic inner stride can use the
+      // input convention below. Cast compatibility alone is insufficient.
+      if (source != sourceRoot || !layout || layout.getStrides().empty() ||
+          !ShapedType::isDynamic(layout.getStrides().back()) ||
+          !memref::CastOp::areCastCompatible(sourceType, destType))
+        return failure();
+    }
 
     // Collect all uses of the allocation. A few bufferization patterns create
     // a cast of the allocation before the copy and only use that cast after
@@ -184,94 +193,26 @@ struct EliminateMemRefCopyPattern : public OpRewritePattern<memref::CopyOp> {
       preCopyCasts.push_back(castOp);
     }
 
-    // Check if source has strided layout and needs conversion
-    // We need to ensure the most minor dimension has unit stride for
-    // vector.load
     Value replacementValue = source;
+    if (sourceType != destType) {
+      Location loc = copyOp.getLoc();
+      auto metadata =
+          memref::ExtractStridedMetadataOp::create(rewriter, loc, source);
+      auto strides = metadata.getConstifiedMixedStrides();
+      strides.back() = rewriter.getIndexAttr(1);
 
-    // Check if source has a strided layout
-    if (auto stridedLayout =
-            dyn_cast<StridedLayoutAttr>(sourceType.getLayout())) {
-      ArrayRef<int64_t> strides = stridedLayout.getStrides();
-      if (!strides.empty()) {
-        int64_t lastStride = strides.back();
-        if (!ShapedType::isDynamic(lastStride) && lastStride != 1)
-          return failure();
-        if (ShapedType::isDynamic(lastStride)) {
-          // Use ExtractStridedMetadataOp to get actual stride values
-          // This ensures we preserve the correct strides from the source
-          Location loc = copyOp.getLoc();
-          OpBuilder builder(rewriter);
-          builder.setInsertionPoint(copyOp);
-
-          // Extract metadata to get actual stride values
-          auto metadata =
-              memref::ExtractStridedMetadataOp::create(builder, loc, source);
-
-          // Get the rank
-          int64_t rank = sourceType.getRank();
-
-          // Build sizes from shape
-          SmallVector<OpFoldResult> sizes;
-          sizes.reserve(rank);
-          auto metadataSizes = metadata.getSizes();
-          for (auto [idx, dim] : llvm::enumerate(sourceType.getShape())) {
-            if (ShapedType::isDynamic(dim))
-              sizes.push_back(metadataSizes[idx]);
-            else
-              sizes.push_back(builder.getIndexAttr(dim));
-          }
-
-          // Build strides: preserve all strides except the last one (set to 1)
-          SmallVector<OpFoldResult> stridesOfr;
-          stridesOfr.reserve(rank);
-          auto metadataStrides = metadata.getStrides();
-          for (auto [idx, stride] : llvm::enumerate(strides)) {
-            if (static_cast<int64_t>(idx) == rank - 1) {
-              // Last stride: set to 1
-              stridesOfr.push_back(builder.getIndexAttr(1));
-              continue;
-            }
-            // Preserve original stride
-            if (ShapedType::isDynamic(stride))
-              stridesOfr.push_back(metadataStrides[idx]);
-            else
-              stridesOfr.push_back(builder.getIndexAttr(stride));
-          }
-
-          // Get offset
-          OpFoldResult offset;
-          if (ShapedType::isDynamic(stridedLayout.getOffset()))
-            offset = metadata.getOffset();
-          else
-            offset = builder.getIndexAttr(stridedLayout.getOffset());
-
-          // Create tightened layout with last stride = 1
-          SmallVector<int64_t> tightenedStrides(strides.begin(), strides.end());
-          tightenedStrides.back() = 1;
-          auto tightenedLayout = StridedLayoutAttr::get(
-              sourceType.getContext(), stridedLayout.getOffset(),
-              tightenedStrides);
-          auto tightenedType = MemRefType::get(
-              sourceType.getShape(), sourceType.getElementType(),
-              tightenedLayout, sourceType.getMemorySpace());
-
-          // Create reinterpret_cast with tightened layout
-          Value tightened = memref::ReinterpretCastOp::create(
-              builder, loc, tightenedType, metadata.getBaseBuffer(), offset,
-              sizes, stridesOfr);
-
-          // Then cast to static layout type (no layout information)
-          // This ensures compatibility with function signatures
-          MemRefType finalType = MemRefType::get(
-              sourceType.getShape(), sourceType.getElementType(),
-              MemRefLayoutAttrInterface(), // No layout = static layout
-              sourceType.getMemorySpace());
-
-          replacementValue =
-              memref::CastOp::create(builder, loc, finalType, tightened);
-        }
-      }
+      SmallVector<int64_t> staticStrides(layout.getStrides());
+      staticStrides.back() = 1;
+      auto tightLayout = StridedLayoutAttr::get(
+          rewriter.getContext(), layout.getOffset(), staticStrides);
+      auto tightType =
+          MemRefType::get(sourceType.getShape(), sourceType.getElementType(),
+                          tightLayout, sourceType.getMemorySpace());
+      auto view = memref::ReinterpretCastOp::create(
+          rewriter, loc, tightType, metadata.getBaseBuffer(),
+          metadata.getConstifiedMixedOffset(),
+          metadata.getConstifiedMixedSizes(), strides);
+      replacementValue = memref::CastOp::create(rewriter, loc, destType, view);
     }
 
     // Rebuild pre-copy casts at the copy position using the replacement value.
