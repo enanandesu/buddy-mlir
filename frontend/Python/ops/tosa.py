@@ -2695,15 +2695,14 @@ def select_op(node: SelectOp, symbol_table):
 
 
 def slice_op(node: SliceOp, symbol_table):
-    """
-    Import the slice operation.
-    From buddy graph ir's `SliceOp` operator to MLIR TOSA `extract_slice`
-    operation.
-    """
+    """Lower a static ATen slice to tensor.extract_slice."""
     input_tensor = symbol_table.get((str(node.args[0]), 0))
     dim = node.args[1]
     start_idx = node.args[2]
     end_idx = node.args[3]
+    step = node.args[4] if len(node.args) > 4 else 1
+    if step <= 0:
+        raise ValueError("aten.slice requires a positive step")
 
     sizes = ir.RankedTensorType(input_tensor.type).shape
     dtype = node.tensor_meta["dtype"]
@@ -2717,24 +2716,11 @@ def slice_op(node: SliceOp, symbol_table):
         input_tensor = tosa.ReshapeOp(input_tensor, shape_operand).result
         sizes = expanded_shape
 
-    if start_idx < 0:
-        start_idx += sizes[dim]
-
-    if end_idx < 0:
-        end_idx += sizes[dim]
-
-    if start_idx < 0:
-        start_idx = 0
-    elif start_idx >= sizes[dim]:
-        start_idx = sizes[dim]
-
-    if end_idx < start_idx:
-        end_idx = start_idx
-    elif end_idx >= sizes[dim]:
-        end_idx = sizes[dim]
-
-    new_sizes = [x for x in sizes]
-    new_sizes[dim] = end_idx - start_idx
+    start_idx, end_idx, step = slice(start_idx, end_idx, step).indices(
+        sizes[dim]
+    )
+    new_sizes = list(sizes)
+    new_sizes[dim] = len(range(start_idx, end_idx, step))
     new_sizes_attr = ir._denseI64ArrayAttr(new_sizes, None)
 
     offsets = [0] * len(sizes)
@@ -2742,6 +2728,7 @@ def slice_op(node: SliceOp, symbol_table):
     offsets_attr = ir._denseI64ArrayAttr(offsets, None)
 
     strides = [1] * len(sizes)
+    strides[dim] = step
     strides_attr = ir._denseI64ArrayAttr(strides, None)
 
     extract_slice_result_type = ir.RankedTensorType.get(new_sizes, mlir_dtype)
