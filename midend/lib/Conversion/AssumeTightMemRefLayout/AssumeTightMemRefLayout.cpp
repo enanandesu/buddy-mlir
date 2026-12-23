@@ -26,6 +26,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/STLExtras.h"
 
@@ -79,8 +80,9 @@ public:
       SmallVector<OpOperand *> toUpdate;
       for (OpOperand &use : value.getUses()) {
         Operation *owner = use.getOwner();
-        // Metadata queries must observe the actual descriptor strides.
-        if (isa<func::ReturnOp, memref::ExtractStridedMetadataOp>(owner))
+        // Metadata queries need the original strides. Views such as subview
+        // also infer their result layout from the declared source layout.
+        if (isa<func::ReturnOp, ViewLikeOpInterface>(owner))
           continue;
         if (isa<CallOpInterface>(owner))
           continue;
