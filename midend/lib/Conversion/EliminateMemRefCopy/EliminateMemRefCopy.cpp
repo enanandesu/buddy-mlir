@@ -47,7 +47,8 @@ static bool isFunctionArgument(Value value) {
   auto arg = dyn_cast<BlockArgument>(value);
   if (!arg)
     return false;
-  return isa<func::FuncOp>(arg.getOwner()->getParentOp());
+  return arg.getOwner()->isEntryBlock() &&
+         isa<func::FuncOp>(arg.getOwner()->getParentOp());
 }
 
 static Value getFunctionArgumentRoot(Value value) {
@@ -143,6 +144,13 @@ struct EliminateMemRefCopyPattern : public OpRewritePattern<memref::CopyOp> {
     if (sourceType.getShape() != destType.getShape())
       return failure();
 
+    // A copy can be what makes a slice contiguous. Only a direct argument
+    // can rely on the input layout convention. A derived view can have a
+    // computed stride or offset even if its root is a contiguous argument.
+    if (!memref::CastOp::areCastCompatible(sourceType, destType) ||
+        (source != sourceRoot && !sourceType.getLayout().isIdentity()))
+      return failure();
+
     // Collect all uses of the allocation. A few bufferization patterns create
     // a cast of the allocation before the copy and only use that cast after
     // the copy. Rebuild those casts from the replacement value so the copy can
@@ -186,9 +194,10 @@ struct EliminateMemRefCopyPattern : public OpRewritePattern<memref::CopyOp> {
             dyn_cast<StridedLayoutAttr>(sourceType.getLayout())) {
       ArrayRef<int64_t> strides = stridedLayout.getStrides();
       if (!strides.empty()) {
-        // Check if the most minor dimension (last stride) is not 1
         int64_t lastStride = strides.back();
-        if (ShapedType::isDynamic(lastStride) || lastStride != 1) {
+        if (!ShapedType::isDynamic(lastStride) && lastStride != 1)
+          return failure();
+        if (ShapedType::isDynamic(lastStride)) {
           // Use ExtractStridedMetadataOp to get actual stride values
           // This ensures we preserve the correct strides from the source
           Location loc = copyOp.getLoc();

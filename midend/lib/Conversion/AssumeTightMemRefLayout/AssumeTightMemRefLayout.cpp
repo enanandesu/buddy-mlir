@@ -14,7 +14,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// This file implements a helper pass that tightens memref values with a
+// This file implements a helper pass that tightens memref arguments with a
 // trailing dynamic stride to an explicitly unit-stride layout by reinterpreting
 // the underlying buffer.
 //
@@ -59,28 +59,19 @@ public:
   StringRef getArgument() const final { return "assume-tight-memref-layout"; }
 
   StringRef getDescription() const final {
-    return "Assume trailing unit stride for eligible memrefs by tightening "
+    return "Assume trailing unit stride for function arguments by tightening "
            "their layout with reinterpret_cast.";
   }
 
   void runOnOperation() override {
     func::FuncOp func = getOperation();
-    SmallVector<Value> worklist;
+    if (func.isExternal())
+      return;
 
-    // Collect block arguments (including entry block) first.
-    for (Block &block : func)
-      for (BlockArgument arg : block.getArguments())
-        if (isa<MemRefType>(arg.getType()))
-          worklist.push_back(arg);
-
-    // Collect op results.
-    func.walk([&](Operation *op) {
-      for (Value result : op->getResults())
-        if (isa<MemRefType>(result.getType()))
-          worklist.push_back(result);
-    });
-
-    for (Value value : worklist) {
+    // The unit-stride assumption is a calling convention. A view inside
+    // the function can multiply the input stride, even when its result
+    // type still has a dynamic trailing stride.
+    for (BlockArgument value : func.getArguments()) {
       auto type = dyn_cast<MemRefType>(value.getType());
       if (!type || !hasLooseTrailingStride(type))
         continue;
@@ -103,11 +94,7 @@ public:
       if (toUpdate.empty())
         continue;
 
-      OpBuilder builder(func.getContext());
-      if (Operation *def = value.getDefiningOp())
-        builder.setInsertionPointAfter(def);
-      else
-        builder.setInsertionPointToStart(value.getParentBlock());
+      OpBuilder builder = OpBuilder::atBlockBegin(&func.front());
 
       // Extract the current layout metadata so we can rebuild a tighter view.
       auto metadata = memref::ExtractStridedMetadataOp::create(
@@ -130,7 +117,7 @@ public:
       stridesOfr.reserve(type.getRank());
       auto metadataStrides = metadata.getStrides();
       for (auto [idx, stride] : llvm::enumerate(strides)) {
-        if (idx == static_cast<int64_t>(type.getRank()) - 1) {
+        if (idx + 1 == strides.size()) {
           stridesOfr.push_back(builder.getIndexAttr(1));
           continue;
         }
