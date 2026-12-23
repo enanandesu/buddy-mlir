@@ -54,6 +54,10 @@ blocked convolution reductions can change FP32 rounding.
 CTest checks the parameter pack against the original state dictionaries,
 runs a ramp through the executable, and compares its output with the full
 three-head PyTorch model. It also checks that truncated files are rejected.
+Changes to the synchronized Buddy Python sources trigger a new graph import.
+Keep the generated `lite-mono-config.h` in the host artifact directory.
+The verifier checks the parameter order, byte count and SHA-256 against
+this build record, including when checking saved outputs with `--outputs`.
 To use another input, pass a little-endian FP32 NCHW NumPy array.
 
 ```sh
@@ -118,6 +122,9 @@ landscape image above and the portrait image `examples/images/gil_sample.png`.
 byte offsets, lengths and SHA-256 digests. Keep it with `params.bin` and
 the executable from the same build. All tensors use contiguous,
 little-endian FP32 storage. The raw files have no headers.
+The raw runner checks file lengths. Its `--params-sha256` option prints
+the digest compiled into the executable. Check it against the packed
+weights before calling the raw interface.
 
 | File | Shape | Bytes |
 | --- | --- | ---: |
@@ -127,7 +134,8 @@ little-endian FP32 storage. The raw files have no headers.
 
 ```sh
 python -c 'import numpy as np; np.load("input.npy", allow_pickle=False).tofile("input.bin")'
-build/bin/buddy-lite-mono-run "$A/params.bin" input.bin disp0.bin --repeat 3
+printf '%s  %s\n' "$(build/bin/buddy-lite-mono-run --params-sha256)" "$A/params.bin" | sha256sum -c - &&
+  build/bin/buddy-lite-mono-run "$A/params.bin" input.bin disp0.bin --repeat 3
 ```
 
 The runner prints weight loading and the first call separately. Optional
@@ -156,7 +164,8 @@ Copy `$A/buddy-lite-mono-run-rv64`, `$A/params.bin` and `input.bin`
 to the target. No Python, PyTorch or MLIR runtime is needed for this call.
 
 ```sh
-./buddy-lite-mono-run-rv64 params.bin input.bin disp0.bin --repeat 3
+printf '%s  params.bin\n' "$(./buddy-lite-mono-run-rv64 --params-sha256)" | sha256sum -c - &&
+  ./buddy-lite-mono-run-rv64 params.bin input.bin disp0.bin --repeat 3
 ```
 
 Copy `disp0.bin` back into a directory named `results` on the host.

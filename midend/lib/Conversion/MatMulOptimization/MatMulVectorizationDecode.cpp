@@ -225,8 +225,10 @@ public:
           if (!hasDefaultMatmulIndexingMaps(op))
             return true;
           auto aType = dyn_cast<MemRefType>(op.getInputs()[0].getType());
+          auto bType = dyn_cast<MemRefType>(op.getInputs()[1].getType());
           auto cType = dyn_cast<MemRefType>(op.getOutputs()[0].getType());
-          if (!aType || !cType)
+          if (!aType || !bType || !cType || !bType.isLastDimUnitStride() ||
+              !cType.isLastDimUnitStride())
             return true;
           if (!aType.hasStaticShape() || aType.getRank() != 2)
             return true;

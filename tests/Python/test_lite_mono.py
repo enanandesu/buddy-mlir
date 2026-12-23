@@ -1,10 +1,43 @@
 # RUN: %PYTHON %s
 
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
 import torch
 import torch.nn.functional as F
 from buddy.compiler.frontend import DynamoCompiler
 from buddy.compiler.ops import tosa
+from numpy.testing import assert_raises_regex
 from torch._inductor.decomposition import decompositions
+
+sys.path.insert(
+    0, str(Path(os.environ["BUDDY_SRC_ROOT"]) / "examples" / "BuddyLiteMono")
+)
+from import_lite_mono import pack  # noqa: E402
+from lite_mono import config_header  # noqa: E402
+from verify import verify_parameters  # noqa: E402
+
+
+def check_parameter_order(directory):
+    model = torch.nn.ParameterList([torch.zeros(2), torch.ones(2)])
+
+    def write_pack(params):
+        manifest = pack(directory / "params.bin", model, params)
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        return manifest
+
+    manifest = write_pack(model)
+    (directory / "lite-mono-config.h").write_text(config_header(manifest))
+    verify_parameters(directory, model)
+    # Each replacement pack has a matching manifest and valid tensor data.
+    # Neither matches the parameter list used to compile the graph.
+    for params in ([model[0]], [model[1], model[0]]):
+        write_pack(params)
+        with assert_raises_regex(ValueError, "compiled graph"):
+            verify_parameters(directory, model)
 
 
 def check(fn, *inputs):
@@ -41,6 +74,9 @@ def spatial(x, kernel):
 
 
 torch.set_num_threads(1)
+with tempfile.TemporaryDirectory() as temp:
+    check_parameter_order(Path(temp))
+
 q = torch.linspace(-2, 2, 40).reshape(1, 2, 5, 4)
 scale = torch.tensor([0.0, 1e-15, 3e-13, 1.0])
 check(cross_covariance, q * scale, (q + 0.5) * scale.flip(0))

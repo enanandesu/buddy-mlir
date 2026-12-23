@@ -26,7 +26,13 @@ from buddy.compiler.graph import GraphDriver
 from buddy.compiler.graph.transform import simply_fuse
 from buddy.compiler.ops import tosa
 from buddy_mlir import ir
-from lite_mono import CHECKPOINTS, DISP_SHAPE, INPUT_SHAPE, LiteMonoTiny
+from lite_mono import (
+    CHECKPOINTS,
+    DISP_SHAPE,
+    INPUT_SHAPE,
+    LiteMonoTiny,
+    config_header,
+)
 from torch._inductor.decomposition import decompositions
 
 
@@ -118,11 +124,7 @@ def export(model, directory):
     (directory / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n"
     )
-    height, width = INPUT_SHAPE[-2:]
-    (directory / "lite-mono-config.h").write_text(
-        f"constexpr int64_t PARAMETER_COUNT = {count};\n"
-        f"constexpr int64_t HEIGHT = {height}, WIDTH = {width};\n"
-    )
+    (directory / "lite-mono-config.h").write_text(config_header(manifest))
 
 
 if __name__ == "__main__":
