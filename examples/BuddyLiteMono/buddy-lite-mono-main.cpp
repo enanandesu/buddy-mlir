@@ -68,6 +68,10 @@ double elapsedMs(Clock::time_point start) {
 } // namespace
 
 int main(int argc, char **argv) try {
+  if (argc == 2 && std::string_view(argv[1]) == "--params-sha256") {
+    std::cout << PARAMETER_SHA256 << '\n';
+    return 0;
+  }
   int repeat = 0;
   if (argc == 6 && std::string_view(argv[4]) == "--repeat") {
     std::string_view value(argv[5]);
@@ -76,7 +80,8 @@ int main(int argc, char **argv) try {
       throw std::invalid_argument("--repeat expects a positive integer");
   } else if (argc != 4) {
     throw std::invalid_argument(
-        "Usage: buddy-lite-mono-run PARAMS INPUT DISP0 [--repeat N]");
+        "Usage: buddy-lite-mono-run PARAMS INPUT DISP0 [--repeat N]\n"
+        "       buddy-lite-mono-run --params-sha256");
   }
 
   auto start = Clock::now();

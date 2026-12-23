@@ -24,7 +24,13 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from lite_mono import CHECKPOINTS, DISP_SHAPE, INPUT_SHAPE, LiteMonoTiny
+from lite_mono import (
+    CHECKPOINTS,
+    DISP_SHAPE,
+    INPUT_SHAPE,
+    LiteMonoTiny,
+    config_header,
+)
 
 
 def verify_parameters(directory, model):
@@ -47,6 +53,11 @@ def verify_parameters(directory, model):
     ):
         raise ValueError("Unexpected Lite-Mono tensor metadata")
 
+    # The full decoder has unused parameters. Compare with the captured
+    # graph's configuration to detect omitted or reordered segments.
+    header = (directory / "lite-mono-config.h").read_text()
+    if header != config_header(manifest):
+        raise ValueError("Parameter manifest does not match the compiled graph")
     state = model.state_dict()
     digest = hashlib.sha256()
     with (directory / "params.bin").open("rb") as stream:
@@ -70,6 +81,7 @@ def verify_parameters(directory, model):
             raise ValueError("Unexpected parameter file length")
     if digest.hexdigest() != manifest["sha256"]:
         raise ValueError("Packed parameter checksum mismatch")
+    return manifest["sha256"]
 
 
 def compare(name, actual, expected):
@@ -89,7 +101,12 @@ def compare(name, actual, expected):
         raise AssertionError(f"{name} exceeds FP32 tolerances")
 
 
-def run_network(runner, params, image, directory):
+def run_network(runner, params, image, directory, digest):
+    expected = subprocess.check_output(
+        [runner.resolve(), "--params-sha256"], text=True
+    ).strip()
+    if digest != expected:
+        raise ValueError("Packed parameters do not match the runner")
     path = directory / "input.bin"
     image.tofile(path)
     command = [runner.resolve(), params, path, directory / "disp0.bin"]
@@ -124,7 +141,7 @@ def main():
 
     torch.set_num_threads(1)
     model = LiteMonoTiny(args.model_dir).eval()
-    verify_parameters(args.artifacts, model)
+    digest = verify_parameters(args.artifacts, model)
     if args.input:
         image = np.load(args.input, allow_pickle=False)
     else:
@@ -138,7 +155,11 @@ def main():
         directory = args.outputs or Path(temp)
         if args.runner:
             run_network(
-                args.runner, args.artifacts / "params.bin", image, directory
+                args.runner,
+                args.artifacts / "params.bin",
+                image,
+                directory,
+                digest,
             )
         path = directory / "disp0.bin"
         if path.stat().st_size != disp.numel() * disp.element_size():

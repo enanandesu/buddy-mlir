@@ -19,11 +19,15 @@ set(python ${CMAKE_COMMAND} -E env
     "PYTHONPATH=${BUDDY_MLIR_PYTHON_PACKAGES_DIR}:$ENV{PYTHONPATH}"
     "${BUDDY_LITE_MONO_PYTHON}" -B)
 
+# The package target orders the import after synchronization. Depend on the
+# synchronized files as well so changes to the importer regenerate the graph.
+get_directory_property(frontend_files DIRECTORY "${BUDDY_SOURCE_DIR}/frontend/Python"
+                       DEFINITION PYTHON_OUTPUT_FILES)
 add_custom_command(
   OUTPUT forward.mlir subgraph0.mlir params.bin manifest.json lite-mono-config.h
   COMMAND ${python} "${src}/import_lite_mono.py" --model-dir "${BUDDY_LITE_MONO_DIR}"
           --output-dir "${out}"
-  DEPENDS ${BUDDY_PYTHON_IMPORT_DEPENDS} python-package-buddy
+  DEPENDS ${BUDDY_PYTHON_IMPORT_DEPENDS} python-package-buddy ${frontend_files}
           "${src}/import_lite_mono.py" "${src}/lite_mono.py"
           "${model}/networks/depth_encoder.py" "${model}/networks/depth_decoder.py"
           "${model}/layers.py" "${BUDDY_LITE_MONO_DIR}/encoder.pth"

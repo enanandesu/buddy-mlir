@@ -15,6 +15,7 @@
 # ===--------------------------------------------------------------------===#
 
 import hashlib
+import json
 import sys
 
 import torch
@@ -26,6 +27,18 @@ CHECKPOINTS = {
     "encoder.pth": "0387569b136a4f2db4dac969bc2bae57eecb84dfbaeadcee9eac6a3fd6b291cc",
     "depth.pth": "14d87a6f24895a3361e061c1419ed2aa2f97892f34194c8881643a3df60401e8",
 }
+
+
+def config_header(manifest):
+    """Bind the runner to the ordered parameter pack of this graph."""
+    entries = json.dumps(manifest["parameters"], sort_keys=True).encode()
+    height, width = INPUT_SHAPE[-2:]
+    return (
+        f"// Parameter metadata SHA-256 {hashlib.sha256(entries).hexdigest()}\n"
+        f'constexpr char PARAMETER_SHA256[] = "{manifest["sha256"]}";\n'
+        f"constexpr int64_t PARAMETER_COUNT = {manifest['nbytes'] // 4};\n"
+        f"constexpr int64_t HEIGHT = {height}, WIDTH = {width};\n"
+    )
 
 
 def load_weights(module, path):
