@@ -53,6 +53,10 @@ if(BUDDY_WHISPER_EXAMPLES)
   add_subdirectory(BuddyWhisper)
 endif()
 
+if(BUDDY_LITE_MONO_EXAMPLES)
+  add_subdirectory(BuddyLiteMono)
+endif()
+
 if (BUDDY_MOBILENETV3_EXAMPLES)
   add_subdirectory(BuddyMobileNetV3)
 endif()

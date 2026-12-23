@@ -78,6 +78,7 @@ config.excludes = [
     "Inputs",
     "BOSCAMEFPGA",
     "BuddyLeNet",
+    "BuddyLiteMono",
     "BuddyBert",
     "BuddyLlama",
     "BuddyLlama31-8B",
