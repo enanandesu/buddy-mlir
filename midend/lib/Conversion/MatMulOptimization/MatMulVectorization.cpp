@@ -52,6 +52,14 @@ public:
   LogicalResult
   matchAndRewrite(Operation *op, ArrayRef<Value> /*operands*/,
                   ConversionPatternRewriter &rewriter) const override {
+    // B and C are accessed with vector loads and stores. Keep the matmul
+    // for loop lowering if a view has an unknown or non-unit inner stride.
+    auto bType = dyn_cast<MemRefType>(op->getOperand(1).getType());
+    auto cType = dyn_cast<MemRefType>(op->getOperand(2).getType());
+    if (cast<linalg::MatmulOp>(op).hasUserDefinedMaps() || !bType || !cType ||
+        !bType.isLastDimUnitStride() || !cType.isLastDimUnitStride())
+      return failure();
+
     auto loc = op->getLoc();
 
     // Create constant 0-7 values.
