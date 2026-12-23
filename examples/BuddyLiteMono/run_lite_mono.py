@@ -88,6 +88,12 @@ def run(image, runner, artifacts, output_dir):
         ):
             raise ValueError("Packed parameter checksum mismatch")
 
+    expected = subprocess.check_output(
+        [runner.resolve(), "--params-sha256"], text=True
+    ).strip()
+    if expected != manifest["sha256"]:
+        raise ValueError("Packed parameters do not match the runner")
+
     with tempfile.TemporaryDirectory() as temp:
         source = Path(temp) / "input.bin"
         destination = Path(temp) / "disp0.bin"

@@ -93,9 +93,9 @@ python "$D/verify.py" --image "$IMAGE" --model-dir "$MODEL" \
 ```
 
 The script decodes RGB, resizes with Pillow LANCZOS, and divides the
-pixel values by 255. It checks the packed weights against the manifest
-and writes five FP32 NCHW arrays. The original image dimensions below
-are H × W.
+pixel values by 255. It checks the packed weights against both the manifest
+and the SHA-256 compiled into the runner before inference. It writes five
+FP32 NCHW arrays. The original image dimensions below are H × W.
 
 | File | Shape | Values |
 | --- | --- | --- |
@@ -108,7 +108,9 @@ are H × W.
 Depth follows the official `disp_to_depth(disp, 0.1, 100)` convention.
 It has no metric calibration. Original-resolution disparity is restored
 directly from `disp0` using half-pixel coordinates (`align_corners=False`).
-This keeps the reciprocal at network resolution.
+The sampler uses an FP32 scale and rounds each source coordinate to FP32
+once. PyTorch CPU kernels that round the intermediate product separately
+can produce slightly different values at sharp edges.
 
 `pipeline_ms` measures image reading through writing the arrays, including
 the checksum, tensor exchange, runner startup and weight loading.
