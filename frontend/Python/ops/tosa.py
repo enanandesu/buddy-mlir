@@ -2697,9 +2697,9 @@ def select_op(node: SelectOp, symbol_table):
 def slice_op(node: SliceOp, symbol_table):
     """Lower a static ATen slice to tensor.extract_slice."""
     input_tensor = symbol_table.get((str(node.args[0]), 0))
-    dim = node.args[1]
-    start_idx = node.args[2]
-    end_idx = node.args[3]
+    dim = node.args[1] if len(node.args) > 1 else 0
+    start_idx = node.args[2] if len(node.args) > 2 else None
+    end_idx = node.args[3] if len(node.args) > 3 else None
     step = node.args[4] if len(node.args) > 4 else 1
     if step <= 0:
         raise ValueError("aten.slice requires a positive step")
@@ -2721,6 +2721,12 @@ def slice_op(node: SliceOp, symbol_table):
     )
     new_sizes = list(sizes)
     new_sizes[dim] = len(range(start_idx, end_idx, step))
+    if new_sizes == list(sizes):
+        return input_tensor
+    # A normalized start can be one past the end. extract_slice requires
+    # an in-bounds offset even when the result has no elements.
+    if 0 in new_sizes:
+        return tensor.EmptyOp(new_sizes, mlir_dtype)
     new_sizes_attr = ir._denseI64ArrayAttr(new_sizes, None)
 
     offsets = [0] * len(sizes)
@@ -2732,8 +2738,6 @@ def slice_op(node: SliceOp, symbol_table):
     strides_attr = ir._denseI64ArrayAttr(strides, None)
 
     extract_slice_result_type = ir.RankedTensorType.get(new_sizes, mlir_dtype)
-    if new_sizes == sizes:
-        return input_tensor
     op = tensor.ExtractSliceOp(
         extract_slice_result_type,
         input_tensor,
